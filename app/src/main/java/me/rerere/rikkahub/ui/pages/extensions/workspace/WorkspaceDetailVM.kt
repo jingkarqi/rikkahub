@@ -163,12 +163,16 @@ class WorkspaceDetailVM(
 
     fun refreshSandboxStatus() = updateSandbox {}
 
-    fun pauseSandbox() = updateSandbox { repository.pauseSandbox(id) }
+    fun pauseSandbox() = updateSandbox {
+        cancelImagePreview()
+        repository.pauseSandbox(id)
+    }
 
     fun resetSandbox() = updateSandbox {
+        cancelImagePreview()
         repository.resetSandbox(id)
         state.value.workspace?.let { terminalSessionManager.closeWorkspace(it.root) }
-        _state.update { it.copy(path = "", entries = emptyList(), error = null) }
+        _state.update { it.copy(path = "", entries = emptyList(), error = null, previewImage = null) }
         filesRequested = false
     }
 
@@ -200,6 +204,7 @@ class WorkspaceDetailVM(
     }
 
     fun selectArea(area: WorkspaceStorageArea) {
+        cancelImagePreview()
         _state.update {
             it.copy(
                 area = area,
@@ -213,6 +218,7 @@ class WorkspaceDetailVM(
 
     fun open(entry: WorkspaceFileEntry) {
         if (!entry.isDirectory) return
+        cancelImagePreview()
         _state.update { it.copy(path = entry.path, entries = emptyList(), error = null) }
         refresh()
     }
@@ -220,6 +226,7 @@ class WorkspaceDetailVM(
     fun goUp() {
         val path = state.value.path
         if (path.isBlank()) return
+        cancelImagePreview()
         _state.update {
             it.copy(
                 path = path.substringBeforeLast('/', missingDelimiterValue = ""),
@@ -231,6 +238,9 @@ class WorkspaceDetailVM(
     }
 
     private var refreshJob: Job? = null
+    private var imagePreviewJob: Job? = null
+    private var imagePreviewTarget: ImagePreviewTarget? = null
+    private var imagePreviewToken: Any? = null
 
     fun refresh() {
         // 远程工作区列目录要走网络, 快速切换目录时旧请求可能晚到, 只保留最新一次
@@ -260,6 +270,7 @@ class WorkspaceDetailVM(
     }
 
     fun delete(entry: WorkspaceFileEntry) {
+        cancelImagePreview()
         viewModelScope.launch {
             runCatching {
                 repository.deleteFile(
@@ -386,9 +397,63 @@ class WorkspaceDetailVM(
         area: WorkspaceStorageArea,
     ): File? = repository.resolveFile(id, area, entry.path)
 
+    fun dismissImagePreview() {
+        _state.update { it.copy(previewImage = null) }
+    }
+
+    fun cancelImagePreview() {
+        imagePreviewJob?.cancel()
+        imagePreviewJob = null
+        imagePreviewTarget = null
+        imagePreviewToken = null
+    }
+
+    /**
+     * 准备图片预览目标: 本地工作区直接读取原文件, 远程工作区导出到按路径与版本隔离的预览缓存。
+     * 重复点击同一张正在加载的图片时忽略；切换其他图片时取消前一次未完成的加载，避免旧请求晚到覆盖当前选择。
+     */
+    fun prepareImagePreview(
+        entry: WorkspaceFileEntry,
+        cacheDir: File,
+    ) {
+        val area = state.value.area
+        val target = ImagePreviewTarget(area, entry.path, entry.updatedAt, entry.sizeBytes)
+        if (imagePreviewJob?.isActive == true && imagePreviewTarget == target) return
+        cancelImagePreview()
+        val token = Any()
+        imagePreviewTarget = target
+        imagePreviewToken = token
+        imagePreviewJob = viewModelScope.launch {
+            try {
+                val preview = WorkspaceImagePreviewCache(cacheDir).resolve(
+                    workspaceId = id,
+                    area = area,
+                    entry = entry,
+                    resolveLocalFile = { repository.resolveFile(id, area, entry.path) },
+                    exportFile = { output -> repository.exportFile(id, area, entry.path, output) },
+                )
+                if (imagePreviewToken === token) {
+                    _state.update { it.copy(previewImage = preview) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (imagePreviewToken === token) {
+                    _state.update { it.copy(error = error.toWorkspaceError(R.string.workspace_detail_export_failed)) }
+                }
+            } finally {
+                if (imagePreviewToken === token) {
+                    imagePreviewJob = null
+                    imagePreviewTarget = null
+                    imagePreviewToken = null
+                }
+            }
+        }
+    }
+
     /**
      * 把当前区域下的文件导出到 cacheDir 的临时文件, 完成后回调 [onReady].
-     * 供分享 / 图片预览 / 交给系统应用打开等复用 (它们都需要一个 FileProvider 可访问的真实 File).
+     * 供分享 / 交给系统应用打开等复用 (它们都需要一个 FileProvider 可访问的真实 File).
      */
     fun exportToCacheFile(entry: WorkspaceFileEntry, cacheDir: File, onReady: (File) -> Unit) {
         viewModelScope.launch {
@@ -525,6 +590,13 @@ class WorkspaceDetailVM(
             _state.update { it.copy(workspace = workspace, layout = layout) }
         }
     }
+
+    private data class ImagePreviewTarget(
+        val area: WorkspaceStorageArea,
+        val path: String,
+        val updatedAt: Long,
+        val sizeBytes: Long,
+    )
 }
 
 data class WorkspaceDetailState(
@@ -535,6 +607,7 @@ data class WorkspaceDetailState(
     val entries: List<WorkspaceFileEntry> = emptyList(),
     val loading: Boolean = false,
     val error: WorkspaceError? = null,
+    val previewImage: WorkspaceImagePreview? = null,
     val exporting: Boolean = false,
     val exportCompleted: Int = 0,
     val exportTotal: Int = 0,

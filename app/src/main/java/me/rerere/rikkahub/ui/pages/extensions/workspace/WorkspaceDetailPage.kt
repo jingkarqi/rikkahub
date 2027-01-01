@@ -165,7 +165,6 @@ fun WorkspaceDetailPage(id: String) {
     var deleteTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     var showInstallDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var previewImageUri by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -194,8 +193,13 @@ fun WorkspaceDetailPage(id: String) {
         onPauseOrDispose {}
     }
     LaunchedEffect(onFilesTab) {
-        // 打开文件页可能唤醒了沙箱, 切回来时更新状态
-        if (onFilesTab) vm.onFilesTabOpened() else vm.refreshSandboxStatus()
+        // 打开文件页可能唤醒了沙箱, 切回来时更新状态；离开文件页时取消未完成的图片预览加载
+        if (onFilesTab) {
+            vm.onFilesTabOpened()
+        } else {
+            vm.cancelImagePreview()
+            vm.refreshSandboxStatus()
+        }
     }
 
     BackHandler(enabled = onFilesTab && state.path.isNotBlank()) {
@@ -303,11 +307,7 @@ fun WorkspaceDetailPage(id: String) {
                                         Screen.WorkspaceFileEditor(id, state.area.name, entry.path)
                                     )
 
-                                    WorkspaceFileType.IMAGE -> vm.exportToCacheFile(entry, context.cacheDir) { file ->
-                                        // 传绝对路径 (而非 content:// URI): Coil 可直接加载,
-                                        // 预览弹窗的保存按钮 saveMessageImage 只认 "/" 开头路径, content URI 会报错
-                                        previewImageUri = file.absolutePath
-                                    }
+                                    WorkspaceFileType.IMAGE -> vm.prepareImagePreview(entry, context.cacheDir)
 
                                     WorkspaceFileType.OTHER -> vm.exportToCacheFile(entry, context.cacheDir) { file ->
                                         runCatching { context.openFile(file) }
@@ -411,10 +411,11 @@ fun WorkspaceDetailPage(id: String) {
         )
     }
 
-    previewImageUri?.let { uri ->
+    state.previewImage?.let { preview ->
         ImagePreviewDialog(
-            images = listOf(uri),
-            onDismissRequest = { previewImageUri = null },
+            images = listOf(preview.path),
+            memoryCacheKeys = listOf(preview.cacheKey),
+            onDismissRequest = vm::dismissImagePreview,
         )
     }
 

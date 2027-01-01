@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,6 +22,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import me.rerere.ui.toast.ToastType
 import com.jvziyaoyao.scale.image.pager.ImagePager
 import com.jvziyaoyao.scale.zoomable.pager.rememberZoomablePagerState
@@ -31,11 +33,14 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.context.LocalToaster
 import org.koin.compose.koinInject
+import java.io.File
 
 @Composable
 fun ImagePreviewDialog(
     images: List<String>,
     initialPage: Int = 0,
+    // 可选的 Coil 内存缓存键，避免同路径文件覆写后仍命中旧内存缓存
+    memoryCacheKeys: List<String?> = emptyList(),
     // 底部操作栏里额外的按钮，参数是当前页
     actions: @Composable RowScope.(page: Int) -> Unit = {},
     onDismissRequest: () -> Unit,
@@ -58,7 +63,20 @@ fun ImagePreviewDialog(
                 modifier = Modifier.fillMaxSize(),
                 pagerState = state,
                 imageLoader = { index ->
-                    val painter = rememberAsyncImagePainter(images[index])
+                    val model = images[index]
+                    val cacheKey = memoryCacheKeys.getOrNull(index)
+                    val request = remember(context, model, cacheKey) {
+                        val data = resolveImageRequestData(model)
+                        if (cacheKey != null) {
+                            ImageRequest.Builder(context)
+                                .data(data)
+                                .memoryCacheKey(cacheKey)
+                                .build()
+                        } else {
+                            data
+                        }
+                    }
+                    val painter = rememberAsyncImagePainter(request)
                     return@ImagePager Pair(painter, painter.intrinsicSize)
                 },
             )
@@ -99,3 +117,9 @@ fun ImagePreviewDialog(
         }
     }
 }
+
+/**
+ * 本地绝对路径转为 [File] 交给 Coil 的 FileMapper，避免 StringMapper 按 RFC 3986 URI 解析导致含 `#`/`?`/`%` 的路径加载失败。
+ */
+internal fun resolveImageRequestData(model: String): Any =
+    if (model.startsWith("/") && !model.startsWith("//")) File(model) else model

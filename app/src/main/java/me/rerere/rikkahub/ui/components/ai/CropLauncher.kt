@@ -7,9 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,47 +30,54 @@ import java.io.File
  */
 @Composable
 internal fun useCropLauncher(
-    onCroppedImageReady: (Uri) -> Unit,
+    onCroppedImageReady: suspend (Uri) -> Unit,
     onCleanup: (() -> Unit)? = null,
     aspectRatio: Float? = null,
 ): (Uri) -> Unit {
     val context = LocalContext.current
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
+    val currentOnCroppedImageReady by rememberUpdatedState(onCroppedImageReady)
+    val currentOnCleanup by rememberUpdatedState(onCleanup)
     var source by remember { mutableStateOf<Uri?>(null) }
     // 写文件期间对话框还开着，防止连点确认存出两张
     var saving by remember { mutableStateOf(false) }
 
     fun finish() {
         source = null
-        onCleanup?.invoke()
+        currentOnCleanup?.invoke()
     }
 
     source?.let { uri ->
         ImageCropDialog(
             image = uri,
             aspectRatio = aspectRatio,
-            onDismiss = ::finish,
+            onDismiss = {
+                if (!saving) finish()
+            },
             onConfirm = { bitmap ->
                 if (saving) return@ImageCropDialog
                 saving = true
                 scope.launch {
                     val outputFile = File(context.appTempFolder, "crop_output_${System.currentTimeMillis()}.jpg")
-                    runCatching {
+                    try {
                         withContext(Dispatchers.IO) {
                             outputFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                         }
-                        onCroppedImageReady(outputFile.toUri())
-                    }.onFailure { error ->
+                        currentOnCroppedImageReady(outputFile.toUri())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (error: Throwable) {
                         Logging.log("CropLauncher", "crop failed: ${error.message} | ${error.stackTraceToString()}")
                         toaster.show(
                             "Failed to crop image: ${error.message ?: "unknown error"}",
                             type = ToastType.Error
                         )
+                    } finally {
+                        outputFile.delete()
+                        saving = false
+                        finish()
                     }
-                    outputFile.delete()
-                    saving = false
-                    finish()
                 }
             },
         )

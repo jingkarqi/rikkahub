@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.net.toFile
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -15,24 +16,40 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.repository.FilesRepository
 import me.rerere.rikkahub.utils.exportImage
 import me.rerere.rikkahub.utils.exportImageFile
 import me.rerere.rikkahub.utils.getActivity
-import me.rerere.workspace.deleteRecursivelyNoFollow
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
+/**
+ * 本地文件管理入口。
+ *
+ * @param settingsStore 生产环境由 Koin 注入，用于持久化头像/背景迁移与清理保护；默认 `null` 仅兼容旧测试构造。
+ */
 class FilesManager(
     private val context: Context,
     private val repository: FilesRepository,
     private val appScope: AppScope,
     private val documentReader: DocumentReader,
+    private val settingsStore: SettingsStore? = null,
 ) {
+    private val persistentAssets by lazy {
+        PersistentAssetFiles.Coordinator(
+            filesDir = context.filesDir,
+            repository = repository,
+            documentReader = documentReader,
+            settingsStore = settingsStore,
+        )
+    }
+
     companion object {
         private const val TAG = "FilesManager"
     }
@@ -232,7 +249,10 @@ class FilesManager(
         if (!dir.exists()) {
             return@withContext Pair(0, 0)
         }
-        val files = dir.listFiles() ?: return@withContext Pair(0, 0)
+        val protectedPaths = persistentAssets.loadedProtectedUploadPaths()
+        val files = dir.listFiles()
+            ?.filter { "${FileFolders.UPLOAD}/${it.name}" !in protectedPaths }
+            ?: return@withContext Pair(0, 0)
         val count = files.size
         val size = files.sumOf { it.length() }
         Pair(count, size)
@@ -377,66 +397,113 @@ class FilesManager(
         SyncResult(inserted = inserted, removed = removed)
     }
 
-    suspend fun delete(id: Long, deleteFromDisk: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        val entity = repository.getById(id) ?: return@withContext false
-        if (deleteFromDisk) {
-            val file = getFile(entity)
-            runCatching { file.delete() }
-            documentReader.forget(listOf(file))
+    suspend fun saveAvatarFromUri(uri: Uri): Uri? =
+        savePersistentAssetFromUri(folder = FileFolders.AVATARS, uri = uri)
+
+    suspend fun saveBackgroundFromUri(uri: Uri): Uri? =
+        savePersistentAssetFromUri(folder = FileFolders.BACKGROUNDS, uri = uri)
+
+    /**
+     * 当旧头像/背景不再被最新 [Settings] 中的任何助手或用户引用时，安全删除对应的本地文件。
+     */
+    fun deletePersistentAssetsIfUnreferenced(urls: List<String>, fallbackSettings: Settings? = null) {
+        if (urls.isEmpty()) return
+        appScope.launch(Dispatchers.IO) {
+            persistentAssets.deleteAssetsIfUnreferenced(urls = urls, fallbackSettings = fallbackSettings)
         }
-        repository.deleteById(id) > 0
+    }
+
+    /**
+     * 将存量（或旧备份恢复后）仍存放在 `files/upload/` 下的用户头像、助手头像及背景图，
+     * 幂等迁移到专属目录 `avatars/` / `backgrounds/` 并清理原 `upload/` 副本与 `managed_files` 记录。
+     */
+    suspend fun migrateLegacyPersistentAssets(store: SettingsStore? = settingsStore): Boolean =
+        withContext(Dispatchers.IO) {
+            persistentAssets.migrateLegacyAssets(store)
+        }
+
+    /**
+     * 清理 `avatars/` 与 `backgrounds/` 中未被当前 [Settings] 引用且超过宽限期的孤儿文件。
+     */
+    internal suspend fun pruneOrphanPersistentAssets(
+        store: SettingsStore? = settingsStore,
+        gracePeriodMillis: Long = PersistentAssetFiles.DEFAULT_ORPHAN_GRACE_PERIOD_MS,
+    ): PersistentAssetFiles.PruneResult = withContext(Dispatchers.IO) {
+        persistentAssets.pruneOrphanAssets(store = store, gracePeriodMillis = gracePeriodMillis)
+    }
+
+    private suspend fun savePersistentAssetFromUri(folder: String, uri: Uri): Uri? = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
+        try {
+            val dir = context.filesDir.resolve(folder)
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            val sourceName = getFileNameFromUri(uri) ?: uri.lastPathSegment
+            val sourceMime = getFileMimeType(uri)
+            val tmp = File.createTempFile("asset_", PersistentAssetFiles.TEMP_SUFFIX, dir)
+            tempFile = tmp
+
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: error("Failed to open input stream for $uri")
+            inputStream.use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            // MIME 或文件名未给出有效图片扩展名时，通过文件头魔数嗅探补齐，避免 Web UI Content-Type 异常
+            val sniffedMime = if (PersistentAssetFiles.needsImageMimeSniff(sourceName, sourceMime)) {
+                guessMimeType(tmp, "")
+            } else {
+                null
+            }
+            val finalFileName = PersistentAssetFiles.buildSafeImageFileName(
+                displayName = sourceName,
+                mimeType = sourceMime,
+                sniffedMimeType = sniffedMime,
+            )
+            val destination = dir.resolve(finalFileName)
+            PersistentAssetFiles.moveAtomically(tmp, destination)
+            PersistentAssetFiles.toFileUriString(destination).toUri()
+        } catch (e: CancellationException) {
+            tempFile?.delete()
+            throw e
+        } catch (t: Throwable) {
+            tempFile?.delete()
+            Log.e(TAG, "savePersistentAssetFromUri($folder): Failed to save file from $uri", t)
+            Logging.log(
+                TAG,
+                "savePersistentAssetFromUri($folder): Failed to save file from $uri ${t.message} | ${t.stackTraceToString()}"
+            )
+            null
+        }
+    }
+
+    suspend fun delete(id: Long, deleteFromDisk: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        persistentAssets.deleteManagedEntity(
+            id = id,
+            deleteFromDisk = deleteFromDisk,
+            onMigrationError = { Log.w(TAG, "migrateLegacyPersistentAssets before delete failed", it) },
+        )
     }
 
     suspend fun deleteAll(folder: String = FileFolders.UPLOAD): Boolean = withContext(Dispatchers.IO) {
-        val dir = File(context.filesDir, folder)
-        val entries = dir.listFiles()
-        if (dir.exists() && entries == null) {
-            return@withContext false
-        }
-
-        var allDeletedFromDisk = true
-        entries.orEmpty().forEach { entry ->
-            if (!runCatching { entry.deleteRecursivelyNoFollow() }.getOrDefault(false)) {
-                allDeletedFromDisk = false
-            }
-        }
-        documentReader.forget(entries.orEmpty().toList())
-
-        if (allDeletedFromDisk) {
-            repository.deleteByFolder(folder)
-            return@withContext true
-        }
-
-        repository.listByFolder(folder).first().forEach { entity ->
-            if (!getFile(entity).exists()) {
-                repository.deleteById(entity.id)
-            }
-        }
-        false
+        persistentAssets.deleteAllInFolder(
+            folder = folder,
+            onMigrationError = { Log.w(TAG, "migrateLegacyPersistentAssets before deleteAll failed", it) },
+        )
     }
 
     suspend fun deleteOlderThan(
         folder: String = FileFolders.UPLOAD,
         cutoffMillis: Long,
     ): Boolean = withContext(Dispatchers.IO) {
-        var allDeleted = true
-        val expired = repository.listByFolder(folder).first().filter { it.createdAt < cutoffMillis }
-        expired.forEach { entity ->
-            val file = getFile(entity)
-            val deletedFromDisk = !file.exists() || runCatching {
-                file.deleteRecursivelyNoFollow()
-            }.getOrDefault(false)
-
-            if (deletedFromDisk) {
-                if (repository.deleteById(entity.id) == 0) {
-                    allDeleted = false
-                }
-            } else {
-                allDeleted = false
-            }
-        }
-        documentReader.forget(expired.map { getFile(it) })
-        allDeleted
+        persistentAssets.deleteOlderThanInFolder(
+            folder = folder,
+            cutoffMillis = cutoffMillis,
+            onMigrationError = { Log.w(TAG, "migrateLegacyPersistentAssets before deleteOlderThan failed", it) },
+        )
     }
 
     private fun createTargetFile(folder: String, displayName: String, mimeType: String?): File {
@@ -528,6 +595,8 @@ data class SyncResult(
 
 object FileFolders {
     const val UPLOAD = "upload"
+    const val AVATARS = "avatars"
+    const val BACKGROUNDS = "backgrounds"
     const val SKILLS = "skills"
     const val BUILTIN_SKILLS = "builtin_skills"
     const val FONTS = "fonts"

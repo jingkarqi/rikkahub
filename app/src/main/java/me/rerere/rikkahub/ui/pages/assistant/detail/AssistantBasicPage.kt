@@ -100,7 +100,7 @@ fun AssistantBasicPage(id: String) {
             providers = providers,
             tags = tags,
             workspaces = workspaces,
-            onUpdate = { vm.update(it) },
+            onUpdate = { transform -> vm.update(transform) },
             vm = vm
         )
     }
@@ -113,7 +113,7 @@ internal fun AssistantBasicContent(
     providers: List<me.rerere.ai.provider.ProviderSetting>,
     tags: List<DataTag>,
     workspaces: List<WorkspaceEntity>,
-    onUpdate: (Assistant) -> Unit,
+    onUpdate: ((Assistant) -> Assistant) -> Unit,
     vm: AssistantDetailVM
 ) {
     val modelListState = rememberModelListState(
@@ -123,7 +123,7 @@ internal fun AssistantBasicContent(
     )
     ModelListSheet(
         state = modelListState,
-        onSelect = { onUpdate(assistant.copy(chatModelId = it.id)) },
+        onSelect = { model -> onUpdate { it.copy(chatModelId = model.id) } },
     )
 
     val navController = LocalNavController.current
@@ -132,7 +132,14 @@ internal fun AssistantBasicContent(
         WorkspaceSelectSheet(
             assistant = assistant,
             workspaces = workspaces,
-            onUpdateAssistant = onUpdate,
+            onUpdateAssistant = { updated ->
+                onUpdate {
+                    it.copy(
+                        workspaceId = updated.workspaceId,
+                        extraWorkspaceIds = updated.extraWorkspaceIds,
+                    )
+                }
+            },
             onManage = {
                 showWorkspaceSheet = false
                 navController.navigate(Screen.Workspaces)
@@ -162,11 +169,7 @@ internal fun AssistantBasicContent(
                 value = assistant.avatar,
                 name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) },
                 onUpdate = { avatar ->
-                    onUpdate(
-                        assistant.copy(
-                            avatar = avatar
-                        )
-                    )
+                    onUpdate { it.copy(avatar = avatar) }
                 },
                 modifier = Modifier
                     .size(104.dp)
@@ -180,12 +183,8 @@ internal fun AssistantBasicContent(
             ) {
                 OutlinedTextField(
                     value = assistant.name,
-                    onValueChange = {
-                        onUpdate(
-                            assistant.copy(
-                                name = it
-                            )
-                        )
+                    onValueChange = { name ->
+                        onUpdate { it.copy(name = name) }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -215,12 +214,8 @@ internal fun AssistantBasicContent(
             )
             switchItem(
                 checked = assistant.useAssistantAvatar,
-                onCheckedChange = {
-                    onUpdate(
-                        assistant.copy(
-                            useAssistantAvatar = it
-                        )
-                    )
+                onCheckedChange = { enabled ->
+                    onUpdate { it.copy(useAssistantAvatar = enabled) }
                 },
                 supportingContent = { Text(stringResource(R.string.assistant_page_use_assistant_avatar_desc)) },
                 headlineContent = { Text(stringResource(R.string.assistant_page_use_assistant_avatar)) },
@@ -243,19 +238,15 @@ internal fun AssistantBasicContent(
                     ReasoningButton(
                         reasoningLevel = assistant.reasoningLevel,
                         onUpdateReasoningLevel = { level ->
-                            onUpdate(assistant.copy(reasoningLevel = level))
+                            onUpdate { it.copy(reasoningLevel = level) }
                         }
                     )
                 },
             )
             switchItem(
                 checked = assistant.streamOutput,
-                onCheckedChange = {
-                    onUpdate(
-                        assistant.copy(
-                            streamOutput = it
-                        )
-                    )
+                onCheckedChange = { enabled ->
+                    onUpdate { it.copy(streamOutput = enabled) }
                 },
                 supportingContent = { Text(stringResource(R.string.assistant_page_stream_output_desc)) },
                 headlineContent = { Text(stringResource(R.string.assistant_page_stream_output)) },
@@ -270,11 +261,7 @@ internal fun AssistantBasicContent(
                     Switch(
                         checked = assistant.temperature != null,
                         onCheckedChange = { enabled ->
-                            onUpdate(
-                                assistant.copy(
-                                    temperature = if (enabled) 1.0f else null
-                                )
-                            )
+                            onUpdate { it.copy(temperature = if (enabled) 1.0f else null) }
                         }
                     )
                 }
@@ -289,11 +276,7 @@ internal fun AssistantBasicContent(
                         onValueChange = { value ->
                             temperatureInput = value
                             value.parseDecimalOrNull()?.takeIf { it in 0f..2f }?.let { temperature ->
-                                onUpdate(
-                                    assistant.copy(
-                                        temperature = temperature
-                                    )
-                                )
+                                onUpdate { it.copy(temperature = temperature) }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -313,11 +296,7 @@ internal fun AssistantBasicContent(
                     Switch(
                         checked = assistant.topP != null,
                         onCheckedChange = { enabled ->
-                            onUpdate(
-                                assistant.copy(
-                                    topP = if (enabled) 1.0f else null
-                                )
-                            )
+                            onUpdate { it.copy(topP = if (enabled) 1.0f else null) }
                         }
                     )
                 }
@@ -332,11 +311,7 @@ internal fun AssistantBasicContent(
                         onValueChange = { value ->
                             topPInput = value
                             value.parseDecimalOrNull()?.takeIf { it in 0f..1f }?.let { nextTopP ->
-                                onUpdate(
-                                    assistant.copy(
-                                        topP = nextTopP
-                                    )
-                                )
+                                onUpdate { it.copy(topP = nextTopP) }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -373,7 +348,7 @@ internal fun AssistantBasicContent(
 
                     contextMessageLimitInput = value.toString()
                     if (value != assistant.contextMessageLimit) {
-                        onUpdate(assistant.copy(contextMessageLimit = value))
+                        onUpdate { it.copy(contextMessageLimit = value) }
                     }
                 }
 
@@ -386,7 +361,7 @@ internal fun AssistantBasicContent(
                             contextMessageLimitInput = input
                             input.toIntOrNull()
                                 ?.takeIf { it != assistant.contextMessageLimit }
-                                ?.let { onUpdate(assistant.copy(contextMessageLimit = it)) }
+                                ?.let { limit -> onUpdate { it.copy(contextMessageLimit = limit) } }
                         }
                     },
                     modifier = Modifier
@@ -432,11 +407,7 @@ internal fun AssistantBasicContent(
                         } else {
                             text.toIntOrNull()?.takeIf { it > 0 }
                         }
-                        onUpdate(
-                            assistant.copy(
-                                maxTokens = tokens
-                            )
-                        )
+                        onUpdate { it.copy(maxTokens = tokens) }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
@@ -456,12 +427,8 @@ internal fun AssistantBasicContent(
         CardGroup {
             switchItem(
                 checked = assistant.useGradientBackground,
-                onCheckedChange = {
-                    onUpdate(
-                        assistant.copy(
-                            useGradientBackground = it
-                        )
-                    )
+                onCheckedChange = { enabled ->
+                    onUpdate { it.copy(useGradientBackground = enabled) }
                 },
                 supportingContent = { Text(stringResource(R.string.assistant_page_gradient_background_desc)) },
                 headlineContent = { Text(stringResource(R.string.assistant_page_gradient_background)) },
@@ -476,11 +443,7 @@ internal fun AssistantBasicContent(
                         background = assistant.background,
                         backgroundOpacity = assistant.backgroundOpacity,
                         onUpdate = { background ->
-                            onUpdate(
-                                assistant.copy(
-                                    background = background
-                                )
-                            )
+                            onUpdate { it.copy(background = background) }
                         }
                     )
                 }
@@ -504,12 +467,8 @@ internal fun AssistantBasicContent(
                 ) {
                     Slider(
                         value = backgroundOpacity,
-                        onValueChange = {
-                            onUpdate(
-                                assistant.copy(
-                                    backgroundOpacity = (it * 100).roundToInt() / 100f
-                                )
-                            )
+                        onValueChange = { opacity ->
+                            onUpdate { it.copy(backgroundOpacity = (opacity * 100).roundToInt() / 100f) }
                         },
                         valueRange = 0f..1f,
                         steps = 19,

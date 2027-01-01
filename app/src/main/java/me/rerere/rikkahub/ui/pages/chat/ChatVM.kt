@@ -11,7 +11,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.analytics.FirebaseAnalytics
@@ -283,14 +282,21 @@ class ChatVM(
         return viewModelScope.launch {
             var oldSettings: Settings? = null
             var newSettings: Settings? = null
-            settingsStore.update { old ->
-                fn(old).also { new ->
-                    oldSettings = old
-                    newSettings = new
+            try {
+                settingsStore.update { old ->
+                    fn(old).also { new ->
+                        oldSettings = old
+                        newSettings = new
+                    }
+                }
+            } finally {
+                // 检查用户头像是否有变化，如果有则删除旧头像
+                val old = oldSettings
+                val new = newSettings
+                if (old != null && new != null) {
+                    checkUserAvatarDelete(old, new)
                 }
             }
-            // 检查用户头像是否有变化，如果有则删除旧头像
-            checkUserAvatarDelete(oldSettings ?: return@launch, newSettings ?: return@launch)
         }
     }
 
@@ -300,7 +306,7 @@ class ChatVM(
         val newAvatar = newSettings.displaySetting.userAvatar
 
         if (oldAvatar is Avatar.Image && oldAvatar != newAvatar) {
-            filesManager.deleteChatFiles(listOf(oldAvatar.url.toUri()))
+            filesManager.deletePersistentAssetsIfUnreferenced(listOf(oldAvatar.url))
         }
     }
 

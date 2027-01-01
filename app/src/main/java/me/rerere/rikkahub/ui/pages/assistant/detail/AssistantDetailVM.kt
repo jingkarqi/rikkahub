@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
 import android.util.Log
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -125,11 +124,7 @@ class AssistantDetailVM(
     fun updateTags(tagIds: List<Uuid>, tags: List<Tag>) {
         viewModelScope.launch {
             settingsStore.update { it.copy(assistantTags = tags) }
-            update(
-                assistant.value.copy(
-                    tags = tagIds.toList()
-                )
-            )
+            update { it.copy(tags = tagIds.toList()) }
             Log.d(TAG, "updateTags: ${tagIds.joinToString(",")}")
             cleanupUnusedTags()
         }
@@ -177,21 +172,33 @@ class AssistantDetailVM(
     }
 
     fun update(assistant: Assistant) {
+        update { assistant }
+    }
+
+    /** 基于最新的助手状态做局部修改，避免异步选图/裁剪与后台迁移并发时覆写旧快照。 */
+    fun update(transform: (Assistant) -> Assistant) {
         viewModelScope.launch {
             var replaced: Assistant? = null
-            settingsStore.update { settings ->
-                settings.copy(assistants = settings.assistants.map {
-                    if (it.id == assistant.id) {
-                        replaced = it
-                        assistant
-                    } else {
-                        it
-                    }
-                })
-            }
-            replaced?.let { old ->
-                checkAvatarDelete(old = old, new = assistant) // 删除旧头像
-                checkBackgroundDelete(old = old, new = assistant) // 删除旧背景
+            var updated: Assistant? = null
+            try {
+                settingsStore.update { settings ->
+                    settings.copy(
+                        assistants = settings.assistants.map { current ->
+                            if (current.id == assistantId) {
+                                replaced = current
+                                transform(current).also { updated = it }
+                            } else {
+                                current
+                            }
+                        }
+                    )
+                }
+            } finally {
+                val old = replaced
+                val next = updated
+                if (old != null && next != null) {
+                    cleanupReplacedAssets(old = old, new = next)
+                }
             }
         }
     }
@@ -228,25 +235,17 @@ class AssistantDetailVM(
     suspend fun importMemories(files: List<MemoryFile>): MemoryImportResult =
         memoryRepository.importFiles(awaitMemoryId(), files)
 
-    fun checkAvatarDelete(old: Assistant, new: Assistant) {
-        if (old.avatar is Avatar.Image && old.avatar != new.avatar) {
-            filesManager.deleteChatFiles(listOf(old.avatar.url.toUri()))
-        }
-    }
-
-    fun checkBackgroundDelete(old: Assistant, new: Assistant) {
-        val oldBackground = old.background
-        val newBackground = new.background
-
-        if (oldBackground != null && oldBackground != newBackground) {
-            try {
-                val oldUri = oldBackground.toUri()
-                if (oldUri.scheme == "content" || oldUri.scheme == "file") {
-                    filesManager.deleteChatFiles(listOf(oldUri))
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to delete background file: $oldBackground", e)
+    private fun cleanupReplacedAssets(old: Assistant, new: Assistant) {
+        val replacedUrls = buildList {
+            if (old.avatar is Avatar.Image && old.avatar != new.avatar) {
+                add(old.avatar.url)
             }
+            if (old.background != null && old.background != new.background) {
+                add(old.background)
+            }
+        }
+        if (replacedUrls.isNotEmpty()) {
+            filesManager.deletePersistentAssetsIfUnreferenced(replacedUrls)
         }
     }
 }

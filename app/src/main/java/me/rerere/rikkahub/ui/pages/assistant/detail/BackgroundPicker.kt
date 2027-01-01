@@ -23,6 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,10 +33,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.ui.toast.ToastType
 import org.koin.compose.koinInject
 
 @Composable
@@ -45,6 +50,9 @@ fun BackgroundPicker(
     onUpdate: (String?) -> Unit
 ) {
     val filesManager: FilesManager = koinInject()
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    val currentOnUpdate by rememberUpdatedState(onUpdate)
     var showPickOption by remember { mutableStateOf(false) }
     var showUrlInput by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("") }
@@ -53,9 +61,13 @@ fun BackgroundPicker(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            val localUris = filesManager.createChatFilesByContents(listOf(it))
-            localUris.firstOrNull()?.let { localUri ->
-                onUpdate(localUri.toString())
+            scope.launch {
+                val localUri = filesManager.saveBackgroundFromUri(it)
+                if (localUri != null) {
+                    currentOnUpdate(localUri.toString())
+                } else {
+                    toaster.show("Failed to save background", type = ToastType.Error)
+                }
             }
         }
     }

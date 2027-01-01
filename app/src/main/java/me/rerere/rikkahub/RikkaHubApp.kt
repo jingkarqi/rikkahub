@@ -230,8 +230,19 @@ class RikkaHubApp : Application() {
 
     private fun syncManagedFiles() {
         get<AppScope>().launch(Dispatchers.IO) {
+            val filesManager = get<FilesManager>()
             runCatching {
-                get<FilesManager>().syncFolder()
+                filesManager.migrateLegacyPersistentAssets()
+            }.onFailure {
+                Log.e(TAG, "migrateLegacyPersistentAssets failed", it)
+            }
+            runCatching {
+                filesManager.pruneOrphanPersistentAssets()
+            }.onFailure {
+                Log.e(TAG, "pruneOrphanPersistentAssets failed", it)
+            }
+            runCatching {
+                filesManager.syncFolder()
             }.onFailure {
                 Log.e(TAG, "syncManagedFiles failed", it)
             }

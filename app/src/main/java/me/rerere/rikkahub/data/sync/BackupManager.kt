@@ -25,6 +25,7 @@ import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.MediaCreationFiles
+import me.rerere.rikkahub.data.files.PersistentAssetFiles
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -69,10 +70,8 @@ class BackupManager(
                         }
                         for (file in files.filter { it.isFile }) {
                             currentCoroutineContext().ensureActive()
-                            // A media result still being downloaded is incomplete and gets renamed when it finishes.
-                            if (folder == FileFolders.MEDIA_CREATION &&
-                                file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)
-                            ) {
+                            // A media result still being downloaded or a persistent asset still being written is incomplete.
+                            if (shouldSkipBackupFile(folder, file.name)) {
                                 continue
                             }
                             val relative = file.relativeTo(directory).invariantSeparatorsPath
@@ -202,8 +201,18 @@ class BackupManager(
     companion object {
         private const val TAG = "BackupManager"
 
-        private val ATTACHMENT_FOLDERS =
-            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION)
+        internal val ATTACHMENT_FOLDERS = listOf(
+            FileFolders.UPLOAD,
+            FileFolders.AVATARS,
+            FileFolders.BACKGROUNDS,
+            FileFolders.SKILLS,
+            FileFolders.FONTS,
+            FileFolders.MEDIA_CREATION,
+        )
+
+        internal fun shouldSkipBackupFile(folder: String, fileName: String): Boolean =
+            (folder == FileFolders.MEDIA_CREATION && fileName.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)) ||
+                PersistentAssetFiles.shouldSkipInBackup(folder, fileName)
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
         private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)

@@ -257,14 +257,12 @@ private suspend fun importAssistantFromUri(
 ) {
     try {
         val mime = withContext(Dispatchers.IO) { filesManager.getFileMimeType(uri) }
-        val (jsonString, backgroundStr) = withContext(Dispatchers.IO) {
+        val (jsonString, isPng) = withContext(Dispatchers.IO) {
             when (mime) {
                 "image/png" -> {
                     val result = ImageUtils.getTavernCharacterMeta(context, uri)
                     result.map { base64Data ->
-                        val json = String(Base64.decode(base64Data, Base64.DEFAULT))
-                        val bg = filesManager.createChatFilesByContents(listOf(uri)).first().toString()
-                        json to bg
+                        String(Base64.decode(base64Data, Base64.DEFAULT)) to true
                     }.getOrElse { throw it }
                 }
 
@@ -272,15 +270,21 @@ private suspend fun importAssistantFromUri(
                     val json = context.contentResolver.openInputStream(uri)?.bufferedReader()
                         .use { it?.readText() }
                         ?: error(context.getString(R.string.assistant_importer_read_json_failed))
-                    json to null
+                    json to false
                 }
 
                 else -> error(context.getString(R.string.assistant_importer_unsupported_file_type, mime ?: "unknown"))
             }
         }
         val json = Json.parseToJsonElement(jsonString).jsonObject
-        val assistant = parseAssistantFromJson(context = context, json = json, background = backgroundStr)
-        onImport(assistant)
+        val parsed = parseAssistantFromJson(context = context, json = json, background = null)
+        val backgroundStr = if (isPng) {
+            filesManager.saveBackgroundFromUri(uri)?.toString()
+                ?: error(context.getString(R.string.assistant_importer_import_failed))
+        } else {
+            null
+        }
+        onImport(parsed.copy(background = backgroundStr))
     } catch (exception: Exception) {
         exception.printStackTrace()
         toaster.show(

@@ -17,6 +17,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.utils.io.readAvailable
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
+import me.rerere.rikkahub.data.files.FileUtils
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.web.BadRequestException
@@ -165,7 +166,7 @@ fun Route.filesRoutes(
                     "mp3" -> ContentType.Audio.MPEG.toString()
                     "wav" -> ContentType("audio", "wav").toString()
                     "ogg" -> ContentType("audio", "ogg").toString()
-                    else -> ContentType.Application.OctetStream.toString()
+                    else -> FileUtils.guessMimeType(file, file.name)
                 }
             }
 

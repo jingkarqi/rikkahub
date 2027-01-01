@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.pages.assistant
 
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,13 +58,13 @@ class AssistantVM(
     }
 
     private fun cleanupAssistantFiles(assistant: Assistant) {
-        val uris = buildList {
-            (assistant.avatar as? Avatar.Image)?.let { add(it.url.toUri()) }
-            assistant.background?.let { add(it.toUri()) }
+        val urls = buildList {
+            (assistant.avatar as? Avatar.Image)?.let { add(it.url) }
+            assistant.background?.let { add(it) }
         }
 
-        if (uris.isNotEmpty()) {
-            filesManager.deleteChatFiles(uris)
+        if (urls.isNotEmpty()) {
+            filesManager.deletePersistentAssetsIfUnreferenced(urls)
         }
     }
 

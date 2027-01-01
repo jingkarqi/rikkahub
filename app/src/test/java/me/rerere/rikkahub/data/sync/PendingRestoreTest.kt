@@ -16,7 +16,9 @@ class PendingRestoreTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private fun restore() = PendingRestore(
-        File(temporary.root, "restore"), database(), File(temporary.root, "files")
+        File(temporary.root, "restore"),
+        database(),
+        File(temporary.root, "files")
     )
 
     private fun database() = File(temporary.root, "databases/rikka_hub")
@@ -158,6 +160,34 @@ class PendingRestoreTest {
         assertEquals("old database", database().readText())
         assertEquals("old wal", File(database().path + "-wal").readText())
         assertEquals("font", File(temporary.root, "files/fonts/custom.ttf").readText())
+    }
+
+    @Test fun restoresAvatarsAndBackgroundsAndRollsBackOnFailure() = runBlocking {
+        write(File(temporary.root, "files/avatars/a.jpg"), "old avatar")
+        write(File(temporary.root, "files/backgrounds/b.png"), "old bg")
+        val restore = restore()
+        val staging = restore.createStagingDirectory()
+        write(File(staging, "payload/files/avatars/a.jpg"), "new avatar")
+        write(File(staging, "payload/files/backgrounds/b.png"), "new bg")
+        write(File(staging, "settings.json"), "new settings")
+        restore.publish(staging)
+
+        try {
+            restore.apply { throw IOException("Settings failure") }
+            error("Expected failure")
+        } catch (_: RestoreFailedException) {
+            assertEquals("old avatar", File(temporary.root, "files/avatars/a.jpg").readText())
+            assertEquals("old bg", File(temporary.root, "files/backgrounds/b.png").readText())
+        }
+
+        val retryStaging = restore.createStagingDirectory()
+        write(File(retryStaging, "payload/files/avatars/a.jpg"), "new avatar")
+        write(File(retryStaging, "payload/files/backgrounds/b.png"), "new bg")
+        write(File(retryStaging, "settings.json"), "new settings")
+        restore.publish(retryStaging)
+        assertTrue(restore.apply { })
+        assertEquals("new avatar", File(temporary.root, "files/avatars/a.jpg").readText())
+        assertEquals("new bg", File(temporary.root, "files/backgrounds/b.png").readText())
     }
 
     @Test fun cannotReplaceAlreadyPendingRestore() {

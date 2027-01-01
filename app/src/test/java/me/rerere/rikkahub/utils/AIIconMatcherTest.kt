@@ -7,13 +7,18 @@ import org.junit.Test
 class AIIconMatcherTest {
 
     @Test
-    fun `sean ai provider and rumeng models match sean ai icon`() {
+    fun `removed sponsor providers do not match custom sponsor icons`() {
         listOf(
             "Sean AI",
-            "SeanAI",
-            "入梦 Flash",
+            "STA1N API",
+            "NaAPI",
+            "新希望",
+            "砂糖酒馆",
+            "小力孩文游AI",
+            "AiHubMix",
+            "302.AI",
         ).forEach { name ->
-            assertEquals(name, "seanai-color.svg", computeAIIconByName(name))
+            assertEquals(name, null, computeAIIconByName(name))
         }
     }
 

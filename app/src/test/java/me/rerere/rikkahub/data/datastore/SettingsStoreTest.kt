@@ -258,6 +258,50 @@ class SettingsStoreTest {
 
         assertEquals("kept", reopened().titlePrompt)
     }
+
+    @Test
+    fun `legacy sponsor providers are unlocked for deletion and never reinjected once removed`() = runBlocking {
+        val legacySponsorId = Uuid.parse("d8a0f36a-4b57-4d6d-9952-cf63bd2fc4e7")
+        val legacySponsor = me.rerere.ai.provider.ProviderSetting.OpenAI(
+            id = legacySponsorId,
+            name = "Sean AI",
+            baseUrl = "https://api.seanaiai.org/v1",
+            apiKey = "sk-user",
+            builtIn = true,
+        )
+        open().disk.edit {
+            it[SettingsStore.PROVIDERS] = me.rerere.rikkahub.utils.JsonInstant.encodeToString(
+                listOf<me.rerere.ai.provider.ProviderSetting>(legacySponsor)
+            )
+        }
+
+        val store = open().store
+        val loaded = store.awaitLoaded()
+        val loadedLegacy = loaded.providers.first { it.id == legacySponsorId }
+        assertFalse(loadedLegacy.builtIn)
+
+        store.update { latest ->
+            latest.copy(providers = latest.providers.filterNot { it.id == legacySponsorId })
+        }
+
+        assertTrue(store.settingsFlow.value.providers.none { it.id == legacySponsorId })
+        assertTrue(reopened().providers.none { it.id == legacySponsorId })
+    }
+
+    @Test
+    fun `normalization unlocks in-memory builtIn flag on providers removed from defaults`() {
+        val legacySponsorId = Uuid.parse("2a05506f-3a59-450a-a493-33a82bc85a81")
+        val legacySponsor = me.rerere.ai.provider.ProviderSetting.OpenAI(
+            id = legacySponsorId,
+            name = "APIMart",
+            builtIn = true,
+        )
+
+        val normalized = Settings(providers = listOf(legacySponsor)).normalized()
+        val stored = normalized.providers.first { it.id == legacySponsorId }
+
+        assertFalse(stored.builtIn)
+    }
 }
 
 private class OpenedStore(file: File, loadGate: CompletableDeferred<Unit>?) {

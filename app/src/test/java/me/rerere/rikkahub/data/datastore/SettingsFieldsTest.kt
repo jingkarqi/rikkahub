@@ -110,6 +110,47 @@ class SettingsFieldsTest {
         assertEquals("changed", preferences[SettingsStore.THEME_ID])
         assertEquals("on disk", preferences[SettingsStore.TITLE_PROMPT])
     }
+
+    @Test
+    fun `legacy sponsor alert preference key is ignored when reading preferences`() {
+        val legacyKey = androidx.datastore.preferences.core.intPreferencesKey("sponsor_alert_dismissed_at")
+        val preferences = mutablePreferencesOf(
+            SettingsStore.THEME_ID to "custom",
+            legacyKey to 150,
+        )
+
+        assertEquals("custom", preferences.toSettings().themeId)
+    }
+
+    @Test
+    fun `legacy backup json with sponsorAlertDismissedAt and sponsor provider decodes safely`() {
+        val legacySponsorId = Uuid.parse("3de58b04-7ac6-4f25-8880-2e2638aeb1d6")
+        val legacyJson = """
+            {
+              "themeId": "legacy",
+              "sponsorAlertDismissedAt": 150,
+              "providers": [
+                {
+                  "type": "openai",
+                  "id": "$legacySponsorId",
+                  "enabled": true,
+                  "name": "STA1N API",
+                  "builtIn": true,
+                  "apiKey": "sk-legacy",
+                  "baseUrl": "https://cdn.sta1n.cn/v1"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Settings>(legacyJson)
+        val normalized = decoded.normalized()
+        val legacyProvider = normalized.providers.first { it.id == legacySponsorId }
+
+        assertEquals("legacy", normalized.themeId)
+        assertFalse(legacyProvider.builtIn)
+        assertEquals("sk-legacy", (legacyProvider as ProviderSetting.OpenAI).apiKey)
+    }
 }
 
 private fun id(n: Int) = Uuid.parse("00000000-0000-0000-0000-%012d".format(n))
@@ -172,7 +213,6 @@ private val SAMPLE = Settings(
     webServerAccessPassword = "secret",
     webServerLocalhostOnly = true,
     backupReminderConfig = BackupReminderConfig(enabled = true),
-    sponsorAlertDismissedAt = 7,
 )
 
 private val STORED_KEYS = setOf(
@@ -229,5 +269,4 @@ private val STORED_KEYS = setOf(
     "lorebooks",
     "quick_messages",
     "backup_reminder_config",
-    "sponsor_alert_dismissed_at",
 )

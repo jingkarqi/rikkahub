@@ -46,4 +46,25 @@ class RequestHeadersTest {
 
         assertEquals(0, provider.mergeCustomHeaders().size)
     }
+
+    @Test
+    fun `configureReferHeaders does not inject affiliate APP-Code for aihubmix`() {
+        val request = okhttp3.Request.Builder()
+            .url("https://aihubmix.com/v1/chat/completions")
+            .configureReferHeaders("https://aihubmix.com/v1")
+            .build()
+
+        assertEquals(null, request.header("APP-Code"))
+    }
+
+    @Test
+    fun `configureReferHeaders keeps standard app headers for openrouter`() {
+        val request = okhttp3.Request.Builder()
+            .url("https://openrouter.ai/api/v1/chat/completions")
+            .configureReferHeaders("https://openrouter.ai/api/v1")
+            .build()
+
+        assertEquals("RikkaHub", request.header("X-Title"))
+        assertEquals("https://rikka-ai.com", request.header("HTTP-Referer"))
+    }
 }

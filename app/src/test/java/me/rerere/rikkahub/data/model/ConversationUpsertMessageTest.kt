@@ -60,6 +60,28 @@ class ConversationUpsertMessageTest {
         assertEquals("longer", updated.messageNodes[1].messages[1].toText())
     }
 
+    @Test
+    fun `new reply is inserted before an early steering user node`() {
+        val replyNodeId = Uuid.random()
+        val steeringNode = followUp.toMessageNode()
+        val conversation = conversationOf(user.toMessageNode(), steeringNode)
+
+        val firstChunk = conversation.upsertMessage(
+            nodeId = replyNodeId,
+            message = answer,
+            insertBeforeNodeId = steeringNode.id,
+        )
+        val secondChunk = firstChunk.upsertMessage(
+            nodeId = replyNodeId,
+            message = answer.copy(parts = UIMessage.assistant("first answer updated").parts),
+            insertBeforeNodeId = steeringNode.id,
+        )
+
+        assertEquals(listOf("question", "first answer updated", "follow up"), secondChunk.currentMessages.map { it.toText() })
+        assertEquals(replyNodeId, secondChunk.messageNodes[1].id)
+        assertEquals(steeringNode.id, secondChunk.messageNodes[2].id)
+    }
+
     private fun conversationOf(vararg nodes: MessageNode) =
         Conversation.ofId(Uuid.random(), messages = nodes.toList())
 }

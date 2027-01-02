@@ -97,13 +97,23 @@ data class Conversation(
 
     /**
      * 写入一条消息：[nodeId] 节点里已有同 id 的消息就原地替换（不改变选中的分支），否则作为新分支加入并选中；
-     * 节点不存在时追加到末尾。按节点 id 而不是下标定位，生成期间别的节点被增删、分支被切换，回复也不会写错位置。
+     * 节点不存在时插在 [insertBeforeNodeId] 之前（找不到或为空则追加到末尾）。
+     * 按节点 id 而不是下标定位，生成期间别的节点被增删、分支被切换，回复也不会写错位置。
      */
-    fun upsertMessage(nodeId: Uuid, message: UIMessage): Conversation {
+    fun upsertMessage(nodeId: Uuid, message: UIMessage, insertBeforeNodeId: Uuid? = null): Conversation {
         // 生成中的回复几乎总在最后一个节点
         val index = messageNodes.indexOfLast { it.id == nodeId }
         if (index == -1) {
-            return copy(messageNodes = messageNodes + MessageNode(id = nodeId, messages = listOf(message)))
+            val newNode = MessageNode(id = nodeId, messages = listOf(message))
+            val insertIndex = insertBeforeNodeId?.let { beforeId ->
+                messageNodes.indexOfFirst { it.id == beforeId }
+            } ?: -1
+            val updatedNodes = if (insertIndex == -1) {
+                messageNodes + newNode
+            } else {
+                messageNodes.subList(0, insertIndex) + newNode + messageNodes.subList(insertIndex, messageNodes.size)
+            }
+            return copy(messageNodes = updatedNodes)
         }
         val node = messageNodes[index]
         val existing = node.messages.indexOfFirst { it.id == message.id }
@@ -204,14 +214,58 @@ internal fun Conversation.withoutUnresumableToolCalls(untilNode: Int = messageNo
 }
 
 /**
+ * 跳过 [untilNode] 之前末尾连续的非检查点用户节点，返回其前面紧邻的助手节点下标；不存在时返回 -1。
+ */
+internal fun Conversation.trailingAssistantNodeIndex(untilNode: Int = messageNodes.size): Int {
+    val limit = untilNode.coerceIn(0, messageNodes.size)
+    var index = limit - 1
+    while (index >= 0 && messageNodes[index].role == MessageRole.USER && !messageNodes[index].currentMessage.isContextCheckpoint) {
+        index--
+    }
+    return if (index >= 0 && messageNodes[index].role == MessageRole.ASSISTANT) index else -1
+}
+
+/** 会话末尾（或其后面仅跟引导用户节点）的助手消息是否在等待工具审批 */
+internal val Conversation.isAwaitingToolApprovalAtTail: Boolean
+    get() {
+        val index = trailingAssistantNodeIndex()
+        return index != -1 && messageNodes[index].currentMessage.getTools().any { it.isPending }
+    }
+
+/**
+ * 如果 [untilNode] 之前是一条带有“已决定但尚未执行”工具调用的助手消息（后面可能跟着引导模式追加的用户消息），
+ * 返回该助手节点的下标；否则返回 -1。
+ */
+internal fun Conversation.resumableAssistantNodeIndex(untilNode: Int = messageNodes.size): Int {
+    val index = trailingAssistantNodeIndex(untilNode)
+    if (index == -1) return -1
+    val hasResumableTools = messageNodes[index].currentMessage.getTools().any { !it.isExecuted && it.canResumeExecution }
+    return if (hasResumableTools) index else -1
+}
+
+/** 返回 [replyNodeId] 之后紧跟的引导用户节点数量；没有或中间夹杂其他角色节点时返回 0 */
+internal fun Conversation.trailingSteeringCountAfter(replyNodeId: Uuid): Int {
+    val replyIndex = messageNodes.indexOfLast { it.id == replyNodeId }
+    if (replyIndex == -1 || replyIndex >= messageNodes.lastIndex) return 0
+    val trailing = messageNodes.subList(replyIndex + 1, messageNodes.size)
+    return if (trailing.all { it.role == MessageRole.USER && !it.currentMessage.isContextCheckpoint }) {
+        trailing.size
+    } else {
+        0
+    }
+}
+
+/**
  * 自动审批关闭后，把接下来要继续的回复里还没执行的自动放行调用改回等待用户审批。
  *
  * 同一批里有别的调用在等审批时，已经放行的调用也留着没执行，这期间开关可能被关掉。
- * 要继续的回复是末尾的节点；[regenerateNodeId] 不为空时是它前面的那个。
+ * 要继续的回复是末尾的节点（或其前面带待恢复工具的助手节点）；[regenerateNodeId] 不为空时是它前面的那个。
  */
 internal fun Conversation.revokeAutoApprovals(regenerateNodeId: Uuid? = null): Conversation {
     val untilNode = regenerateNodeId?.let { id -> messageNodes.indexOfFirst { it.id == id } }?.takeIf { it != -1 }
-    val node = messageNodes.getOrNull((untilNode ?: messageNodes.size) - 1) ?: return this
+    val limit = untilNode ?: messageNodes.size
+    val targetIndex = resumableAssistantNodeIndex(limit).takeIf { it != -1 } ?: (limit - 1)
+    val node = messageNodes.getOrNull(targetIndex) ?: return this
     val message = node.currentMessage
     val parts = message.parts.map { part ->
         val state = (part as? UIMessagePart.Tool)?.takeIf { !it.isExecuted }?.approvalState

@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
@@ -188,6 +189,9 @@ class ConversationSession(
                     _state.value = conversation
                     isInitialized = true
                     incarnation++
+                    canSteerCurrentTurn = false
+                    firstSteerNodeId = null
+                    earlySteerParts.clear()
                 }
                 lastWritten = conversation
                 this.existsInDatabase = existsInDatabase
@@ -215,6 +219,20 @@ class ConversationSession(
     @Volatile
     var submittingMessage: QueuedMessage? = null
         internal set
+
+    // 当前正在执行的 runTurn 是否允许“引导”模式中途插入（重新生成较早节点或独立压缩时为 false）
+    @Volatile
+    var canSteerCurrentTurn: Boolean = false
+        internal set
+
+    // 本步生成期间最早插入的引导用户节点 id：若本步助手消息还没收到首个 chunk，
+    // 写入助手消息时要插在它前面，保证“上一步回复 → 引导消息 → 下一步回复”的顺序不乱。
+    @Volatile
+    var firstSteerNodeId: Uuid? = null
+        internal set
+
+    // 首条消息刚提交、尚未写入会话历史前的极短窗口里到达的引导消息（仅在 synchronized(session) 内读写）
+    internal val earlySteerParts = mutableListOf<List<UIMessagePart>>()
 
     // 原子引用计数
     private val refCount = AtomicInteger(0)
@@ -268,6 +286,10 @@ class ConversationSession(
     @Synchronized
     fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
         val previous = _generationJob.value
+        if (cancelPrevious || job == null) {
+            canSteerCurrentTurn = false
+            firstSteerNodeId = null
+        }
         if (job != null) generationStartedAt.value = System.currentTimeMillis()
         // 先于任务槽更新，界面看到新任务时类型已经对了
         _activity.value = activity.takeIf { job != null }
@@ -282,6 +304,8 @@ class ConversationSession(
                 // A replaced job must not clear or advance its successor.
                 if (_generationJob.compareAndSet(job, null)) {
                     _activity.value = null
+                    canSteerCurrentTurn = false
+                    firstSteerNodeId = null
                     onGenerationFinished(id, cause)
                     if (refCount.get() <= 0) scheduleIdleCheck()
                 }

@@ -218,11 +218,7 @@ fun ChatMessage(
             }
         }
 
-        val showActions = if (lastMessage) {
-            !loading
-        } else {
-            message.parts.isEmptyUIMessage().not()
-        }
+        val showActions = !loading && message.parts.isEmptyUIMessage().not()
 
         val motionScheme = MaterialTheme.motionScheme
         AnimatedVisibility(

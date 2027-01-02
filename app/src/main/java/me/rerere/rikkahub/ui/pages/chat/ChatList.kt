@@ -83,6 +83,7 @@ fun ChatList(
     selectionState: ChatSelectionState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
+    replyMessageId: Uuid? = null,
     compressing: Boolean = false,
     processingStatus: String? = null,
     previewMode: Boolean,
@@ -149,6 +150,7 @@ fun ChatList(
                 state = state,
                 scrollAnchor = scrollAnchor,
                 loading = loading,
+                replyMessageId = replyMessageId,
                 compressing = compressing,
                 processingStatus = processingStatus,
                 settings = settings,
@@ -223,6 +225,7 @@ private fun ChatListNormal(
     state: LazyListState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
+    replyMessageId: Uuid? = null,
     compressing: Boolean,
     processingStatus: String? = null,
     settings: Settings,
@@ -384,7 +387,9 @@ private fun ChatListNormal(
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
-                            loading = loading && !compressing && index == lastMessageIndex,
+                            loading = loading && !compressing && (
+                                replyMessageId?.let { node.currentMessage.id == it } ?: (index == lastMessageIndex)
+                            ),
                             onRegenerate = {
                                 onRegenerate(node.currentMessage)
                             },

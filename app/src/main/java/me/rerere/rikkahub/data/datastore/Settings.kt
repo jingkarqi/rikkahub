@@ -132,6 +132,18 @@ enum class ChatScrollMode {
     FOLLOW_REPLY,
 }
 
+// 回复生成期间发送新消息的方式
+@Serializable
+enum class MessageSendMode {
+    // 消息直接进入历史列表，等待本地工具调用完成后立即附在结果后进入上下文引导回复
+    @SerialName("steer")
+    STEER,
+
+    // 进入待发送队列，等当前回复全部结束后再开启新一轮
+    @SerialName("queue")
+    QUEUE,
+}
+
 @Serializable
 enum class BackgroundEffectType {
     @SerialName("blur")
@@ -195,6 +207,7 @@ data class DisplaySetting(
     val pasteLongTextAsFile: Boolean = false,
     val pasteLongTextThreshold: Int = 1000,
     val sendOnEnter: Boolean = false,
+    val messageSendMode: MessageSendMode = MessageSendMode.QUEUE,
     val chatScrollMode: ChatScrollMode = ChatScrollMode.FOLLOW_REPLY,
     val swipeToConversationMap: Boolean = true,
     val enableLatexRendering: Boolean = true,

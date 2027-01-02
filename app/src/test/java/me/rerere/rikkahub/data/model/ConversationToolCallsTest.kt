@@ -109,6 +109,81 @@ class ConversationToolCallsTest {
         assertEquals(conversation, conversation.revokeAutoApprovals(conversation.messageNodes.last().id))
     }
 
+    @Test
+    fun `revoking auto approvals still finds resumable tools behind trailing steering messages`() {
+        val waiting = UIMessagePart.Tool(
+            toolCallId = "waiting",
+            toolName = "workspace_shell",
+            input = "{}",
+            approvalState = ToolApprovalState.AutoApproved("safe"),
+        )
+        val reply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(waiting))
+        val conversation = Conversation.ofId(Uuid.random()).copy(
+            messageNodes = listOf(
+                UIMessage.user("hi").toMessageNode(),
+                reply.toMessageNode(),
+                UIMessage.user("steer").toMessageNode(),
+            )
+        )
+
+        assertEquals(1, conversation.resumableAssistantNodeIndex())
+        val revoked = conversation.revokeAutoApprovals()
+        assertEquals(
+            ToolApprovalState.Pending("safe"),
+            revoked.currentMessages[1].getTools().single().approvalState,
+        )
+        assertTrue(revoked.isAwaitingToolApproval)
+    }
+
+    @Test
+    fun `trailing steering count only counts contiguous user nodes after the reply`() {
+        val replyNode = UIMessage.assistant("working").toMessageNode()
+        val withSteering = Conversation.ofId(Uuid.random()).copy(
+            messageNodes = listOf(
+                UIMessage.user("start").toMessageNode(),
+                replyNode,
+                UIMessage.user("steer 1").toMessageNode(),
+                UIMessage.user("steer 2").toMessageNode(),
+            )
+        )
+        val withLaterAssistant = withSteering.copy(
+            messageNodes = withSteering.messageNodes + UIMessage.assistant("done").toMessageNode(),
+        )
+        val withCheckpoint = Conversation.ofId(Uuid.random()).copy(
+            messageNodes = listOf(
+                UIMessage.user("start").toMessageNode(),
+                replyNode,
+                UIMessage.user("summary").copy(isContextCheckpoint = true).toMessageNode(),
+            )
+        )
+
+        assertEquals(2, withSteering.trailingSteeringCountAfter(replyNode.id))
+        assertEquals(0, withLaterAssistant.trailingSteeringCountAfter(replyNode.id))
+        assertEquals(0, withCheckpoint.trailingSteeringCountAfter(replyNode.id))
+    }
+
+    @Test
+    fun `awaiting tool approval at tail checks only the trailing assistant turn`() {
+        val pendingTail = Conversation.ofId(Uuid.random()).copy(
+            messageNodes = listOf(
+                UIMessage.user("run").toMessageNode(),
+                toolReply(ToolApprovalState.Pending()).toMessageNode(),
+                UIMessage.user("steer while pending").toMessageNode(),
+            )
+        )
+        val pendingEarlier = Conversation.ofId(Uuid.random()).copy(
+            messageNodes = listOf(
+                UIMessage.user("run").toMessageNode(),
+                toolReply(ToolApprovalState.Pending()).toMessageNode(),
+                UIMessage.user("later").toMessageNode(),
+                UIMessage.assistant("already answered").toMessageNode(),
+            )
+        )
+
+        assertTrue(pendingTail.isAwaitingToolApprovalAtTail)
+        assertFalse(pendingEarlier.isAwaitingToolApprovalAtTail)
+    }
+
     private fun toolReply(approvalState: ToolApprovalState) = UIMessage(
         role = MessageRole.ASSISTANT,
         parts = listOf(

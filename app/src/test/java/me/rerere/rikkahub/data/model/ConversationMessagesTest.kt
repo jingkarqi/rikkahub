@@ -125,6 +125,23 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun `interrupted tools behind trailing steering messages still get cancelled`() {
+        val conversation = conversationOf(
+            UIMessage.user("run it").toMessageNode(),
+            toolReply(ToolApprovalState.Approved).toMessageNode(),
+            UIMessage.user("steer 1").toMessageNode(),
+            UIMessage.user("steer 2").toMessageNode(),
+        )
+
+        val updated = conversation.cancelInterruptedTools()!!
+        val tool = updated.currentMessages[1].getTools().single()
+
+        assertTrue(tool.isExecuted)
+        assertTrue((tool.output.single() as UIMessagePart.Text).text.contains("cancelled"))
+        assertEquals(listOf("steer 1", "steer 2"), updated.currentMessages.drop(2).map { it.toText() })
+    }
+
+    @Test
     fun `nothing to cancel returns null`() {
         val conversation =
             conversationOf(UIMessage.user("hi").toMessageNode(), UIMessage.assistant("done").toMessageNode())

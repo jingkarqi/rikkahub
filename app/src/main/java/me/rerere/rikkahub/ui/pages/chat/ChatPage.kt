@@ -311,6 +311,7 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
+    val replyMessageId by vm.replyMessageId.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
@@ -478,6 +479,7 @@ private fun ChatPageContent(
                 selectionState = selectionState,
                 scrollAnchor = chatScrollAnchor,
                 loading = loadingJob != null,
+                replyMessageId = replyMessageId,
                 compressing = sessionActivity == SessionActivity.Compressing,
                 processingStatus = processingStatus,
                 previewMode = previewMode,

@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.datastore.AUTO_COMPRESS_THRESHOLD_RANGE
 import me.rerere.rikkahub.data.datastore.BackgroundEffectType
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.DisplaySetting
+import me.rerere.rikkahub.data.datastore.MessageSendMode
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupValue
@@ -105,6 +106,24 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         supportingContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_title)) },
                     )
+                    formItem(
+                        headlineContent = { Text(stringResource(R.string.setting_display_page_message_send_mode_title)) },
+                        supportingContent = { Text(stringResource(R.string.setting_display_page_message_send_mode_desc)) },
+                    ) {
+                        ConnectedChoiceButtons(
+                            options = MessageSendMode.entries,
+                            selected = displaySetting.messageSendMode,
+                            onSelect = { updateDisplaySetting(displaySetting.copy(messageSendMode = it)) },
+                        ) { mode, selected ->
+                            ConnectedChoiceLabel(
+                                text = when (mode) {
+                                    MessageSendMode.STEER -> stringResource(R.string.setting_display_page_message_send_mode_steer)
+                                    MessageSendMode.QUEUE -> stringResource(R.string.setting_display_page_message_send_mode_queue)
+                                },
+                                selected = selected,
+                            )
+                        }
+                    }
                 }
             }
 

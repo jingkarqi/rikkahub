@@ -128,31 +128,9 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
 
-      - name: Build GitHub Release APK
-        env:
-          HAS_GOOGLE_SERVICES: ${{ steps.prepare.outputs.has_google_services }}
-        run: |
-          chmod +x gradlew
-          if [ "${HAS_GOOGLE_SERVICES}" = "true" ]; then
-            ./gradlew assembleGithubRelease
-          else
-            ./gradlew assembleGithubRelease -x uploadCrashlyticsMappingFileGithubRelease
-          fi
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: rikkahub-rikka-release-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/github/release/*.apk
-            app/build/outputs/mapping/githubRelease/mapping.txt
-          if-no-files-found: error
-          retention-days: 14
-
       # 按日期 + 当日序号生成独立 tag（北京时间，如 rikka-20270103-01）
       - name: Generate release tag
         id: release_tag
-        if: success()
         run: |
           set -euo pipefail
           DATE_STR="$(TZ=Asia/Shanghai date +%Y%m%d)"
@@ -176,6 +154,28 @@ jobs:
           echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "name=Rikka Build ${DATE_STR}-${SEQ_STR}" >> "$GITHUB_OUTPUT"
           echo "Generated release tag: ${RELEASE_TAG}"
+
+      - name: Build GitHub Release APK
+        env:
+          HAS_GOOGLE_SERVICES: ${{ steps.prepare.outputs.has_google_services }}
+          BUILD_TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          chmod +x gradlew
+          if [ "${HAS_GOOGLE_SERVICES}" = "true" ]; then
+            ./gradlew assembleGithubRelease -PbuildTag="${BUILD_TAG}"
+          else
+            ./gradlew assembleGithubRelease -PbuildTag="${BUILD_TAG}" -x uploadCrashlyticsMappingFileGithubRelease
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rikkahub-rikka-release-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/github/release/*.apk
+            app/build/outputs/mapping/githubRelease/mapping.txt
+          if-no-files-found: error
+          retention-days: 14
 
       # 每次构建发布到独立的 Prerelease tag，避免覆盖历史版本
       - name: Publish rikka prerelease

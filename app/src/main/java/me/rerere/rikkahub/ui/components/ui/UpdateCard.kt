@@ -43,8 +43,8 @@ import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.UpdateDownload
 import me.rerere.rikkahub.utils.UpdateInfo
+import me.rerere.rikkahub.utils.isNewerUpdate
 import org.koin.compose.koinInject
-import me.rerere.rikkahub.utils.Version
 import me.rerere.rikkahub.utils.onError
 import me.rerere.rikkahub.utils.onSuccess
 import me.rerere.rikkahub.utils.toLocalDateTime
@@ -82,9 +82,14 @@ fun UpdateCard(state: UiState<UpdateInfo>) {
     state.onSuccess { info ->
         var showDetail by remember { mutableStateOf(false) }
         var dismissed by remember { mutableStateOf(false) }
-        val current = remember { Version(BuildConfig.VERSION_NAME) }
-        val latest = remember(info) { Version(info.version) }
-        if (latest > current && !dismissed) {
+        val hasUpdate = remember(info) {
+            isNewerUpdate(
+                latestTag = info.version,
+                currentVersion = BuildConfig.VERSION_NAME,
+                currentBuildTag = BuildConfig.BUILD_TAG,
+            )
+        }
+        if (hasUpdate && !dismissed) {
             Card(
                 onClick = {
                     showDetail = true
@@ -145,11 +150,18 @@ fun UpdateCard(state: UiState<UpdateInfo>) {
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text(
-                        text = Instant.parse(info.publishedAt).toJavaInstant().toLocalDateTime(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    val publishedText = remember(info.publishedAt) {
+                        runCatching {
+                            Instant.parse(info.publishedAt).toJavaInstant().toLocalDateTime()
+                        }.getOrNull()
+                    }
+                    if (!publishedText.isNullOrBlank()) {
+                        Text(
+                            text = publishedText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     MarkdownBlock(
                         content = info.changelog,
                         modifier = Modifier

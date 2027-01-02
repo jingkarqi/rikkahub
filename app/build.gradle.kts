@@ -31,6 +31,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        val buildTag = (providers.gradleProperty("buildTag").orNull ?: System.getenv("BUILD_TAG") ?: "")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "BUILD_TAG", "\"$buildTag\"")
+
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }

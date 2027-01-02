@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.rerere.common.http.await
@@ -25,8 +26,11 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 
-private const val API_URL = "https://updates.rikka-ai.com/"
+private const val GITHUB_RELEASES_API_URL = "https://api.github.com/repos/jingkarqi/rikkahub/releases?per_page=10"
+private val BUILD_TAG_REGEX = Regex("""^rikka-(\d{8})-(\d+)$""")
+private val SEMVER_TAG_REGEX = Regex("""^v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$""")
 
 class UpdateChecker(
     private val client: OkHttpClient,
@@ -56,31 +60,29 @@ class UpdateChecker(
 
     private fun checkUpdate(): Flow<UiState<UpdateInfo>> = flow {
         emit(UiState.Loading)
-        emit(
-            UiState.Success(
-                data = try {
-                    val response = client.newCall(
-                        Request.Builder()
-                            .url(API_URL)
-                            .get()
-                            .addHeader(
-                                "User-Agent",
-                                "RikkaHub ${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}"
-                            )
-                            .build()
-                    ).await()
-                    if (response.isSuccessful) {
-                        json.decodeFromString<UpdateInfo>(response.body.string())
-                    } else {
-                        throw Exception("Failed to fetch update info")
-                    }
-                } catch (e: Exception) {
-                    throw Exception("Failed to fetch update info", e)
-                }
-            )
-        )
+        val info = client.newCall(
+            Request.Builder()
+                .url(GITHUB_RELEASES_API_URL)
+                .get()
+                .addHeader("Accept", "application/vnd.github+json")
+                .addHeader("X-GitHub-Api-Version", "2022-11-28")
+                .addHeader(
+                    "User-Agent",
+                    "RikkaHub ${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}"
+                )
+                .build()
+        ).await().use { response ->
+            if (!response.isSuccessful) {
+                throw Exception("Failed to fetch update info (HTTP ${response.code})")
+            }
+            val releases = json.decodeFromString<List<GitHubRelease>>(response.body.string())
+            parseLatestUpdateInfo(releases)
+        }
+        if (info != null) {
+            emit(UiState.Success(data = info))
+        }
     }.catch {
-        emit(UiState.Error(it))
+        emit(UiState.Error(Exception("Failed to fetch update info", it)))
     }.flowOn(Dispatchers.IO)
 
     fun downloadUpdate(context: Context, download: UpdateDownload) {
@@ -108,6 +110,25 @@ class UpdateChecker(
 }
 
 @Serializable
+internal data class GitHubRelease(
+    @SerialName("tag_name") val tagName: String,
+    val name: String = "",
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    @SerialName("published_at") val publishedAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    val body: String? = null,
+    val assets: List<GitHubReleaseAsset> = emptyList(),
+)
+
+@Serializable
+internal data class GitHubReleaseAsset(
+    val name: String,
+    @SerialName("browser_download_url") val browserDownloadUrl: String,
+    val size: Long = 0L,
+)
+
+@Serializable
 data class UpdateDownload(
     val name: String,
     val url: String,
@@ -121,6 +142,91 @@ data class UpdateInfo(
     val changelog: String,
     val downloads: List<UpdateDownload>
 )
+
+private data class BuildTag(val date: Int, val sequence: Int) : Comparable<BuildTag> {
+    override fun compareTo(other: BuildTag): Int {
+        val dateCmp = date.compareTo(other.date)
+        return if (dateCmp != 0) dateCmp else sequence.compareTo(other.sequence)
+    }
+}
+
+private fun parseBuildTag(tag: String): BuildTag? {
+    val match = BUILD_TAG_REGEX.matchEntire(tag.trim()) ?: return null
+    val date = match.groupValues[1].toIntOrNull() ?: return null
+    val seq = match.groupValues[2].toIntOrNull() ?: return null
+    return BuildTag(date, seq)
+}
+
+private fun parseSemverTag(tag: String): Version? {
+    val match = SEMVER_TAG_REGEX.matchEntire(tag.trim()) ?: return null
+    return Version(match.groupValues[1])
+}
+
+internal fun parseLatestUpdateInfo(releases: List<GitHubRelease>): UpdateInfo? {
+    val candidates = releases.filter { release ->
+        !release.draft && release.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
+    }
+    if (candidates.isEmpty()) return null
+
+    // 优先选择按日期+序号发布的 rikka-YYYYMMDD-NN 版本，其次回退到语义化版本号 tag
+    val selected = candidates
+        .mapNotNull { release -> parseBuildTag(release.tagName)?.let { it to release } }
+        .maxByOrNull { it.first }
+        ?.second
+        ?: candidates
+            .mapNotNull { release -> parseSemverTag(release.tagName)?.let { it to release } }
+            .maxByOrNull { it.first }
+            ?.second
+        ?: return null
+
+    val apkDownloads = selected.assets
+        .filter { it.name.endsWith(".apk", ignoreCase = true) }
+        .map { asset ->
+            UpdateDownload(
+                name = asset.name,
+                url = asset.browserDownloadUrl,
+                size = formatFileSize(asset.size),
+            )
+        }
+
+    return UpdateInfo(
+        version = selected.tagName,
+        publishedAt = selected.publishedAt ?: selected.createdAt.orEmpty(),
+        changelog = selected.body?.takeIf { it.isNotBlank() } ?: selected.name,
+        downloads = apkDownloads,
+    )
+}
+
+internal fun isNewerUpdate(
+    latestTag: String,
+    currentVersion: String,
+    currentBuildTag: String,
+): Boolean {
+    val latestBuildTag = parseBuildTag(latestTag)
+    if (latestBuildTag != null) {
+        val currentParsedBuildTag = parseBuildTag(currentBuildTag)
+        return if (currentParsedBuildTag != null) {
+            latestBuildTag > currentParsedBuildTag
+        } else {
+            // 从未包含 BUILD_TAG 的旧构建（如早期 rikka-latest）升级到首个按日期+序号发布的版本
+            true
+        }
+    }
+
+    val latestSemver = parseSemverTag(latestTag) ?: return false
+    return latestSemver > Version(currentVersion)
+}
+
+internal fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    return when {
+        mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
+        kb >= 1.0 -> String.format(Locale.US, "%.1f KB", kb)
+        else -> "$bytes B"
+    }
+}
 
 /**
  * 版本号值类，封装版本号字符串并提供比较功能

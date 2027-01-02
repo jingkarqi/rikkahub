@@ -149,18 +149,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 更新 rikka-latest Prerelease，方便直接下载单个 APK
+      # 按日期 + 当日序号生成独立 tag（北京时间，如 rikka-20270103-01）
+      - name: Generate release tag
+        id: release_tag
+        if: success()
+        run: |
+          set -euo pipefail
+          DATE_STR="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          PREFIX="rikka-${DATE_STR}"
+          TAGS_OUTPUT="$(git ls-remote --tags origin "refs/tags/${PREFIX}-*")"
+          MAX_SEQ=0
+          while IFS= read -r line; do
+            [ -z "${line}" ] && continue
+            tag="${line#*refs/tags/}"
+            tag="${tag%\^\{\}}"
+            if [[ "${tag}" =~ ^${PREFIX}-([0-9]+)$ ]]; then
+              num="${BASH_REMATCH[1]}"
+              if (( 10#${num} > MAX_SEQ )); then
+                MAX_SEQ=$((10#${num}))
+              fi
+            fi
+          done <<< "${TAGS_OUTPUT}"
+          NEXT_SEQ=$((MAX_SEQ + 1))
+          SEQ_STR="$(printf '%02d' "${NEXT_SEQ}")"
+          RELEASE_TAG="${PREFIX}-${SEQ_STR}"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "name=Rikka Build ${DATE_STR}-${SEQ_STR}" >> "$GITHUB_OUTPUT"
+          echo "Generated release tag: ${RELEASE_TAG}"
+
+      # 每次构建发布到独立的 Prerelease tag，避免覆盖历史版本
       - name: Publish rikka prerelease
         uses: softprops/action-gh-release@v2
         if: success()
         with:
-          tag_name: rikka-latest
+          tag_name: ${{ steps.release_tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Rikka Branch Build
+          name: ${{ steps.release_tag.outputs.name }}
           prerelease: true
           make_latest: 'false'
           body: |
-            `rikka` 分支自动构建（commit `${{ github.sha }}`）
+            `rikka` 分支自动构建（`${{ steps.release_tag.outputs.tag }}`，commit `${{ github.sha }}`）
 
             使用固定签名构建，支持后续版本直接覆盖安装。
           files: |
